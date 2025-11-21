@@ -5,7 +5,7 @@ import selfies as sf
 import torch
 from torch.nn.functional import cross_entropy
 from torch.utils.data import DataLoader, Dataset
-from torch.cuda.amp import GradScaler, autocast
+from torch.amp import GradScaler, autocast
 from tqdm import tqdm
 
 from modules.mol_air.drl.agent import PretrainedRecurrentAgent, PretrainedRecurrentNetwork
@@ -60,10 +60,17 @@ class SelfiesDataset(Dataset):
     conversion to one-hot tensors is handled by the OneHotCollator.
     """
 
-    def __init__(self, selfies_list: List[str]):
-        self.tokenizer = SelfiesTokenizer(vocabulary=sf.get_alphabet_from_selfies(selfies_list))
+    def __init__(self, selfies_list: List[str], tokenizer: Optional[SelfiesTokenizer] = None):
+        if tokenizer is None:
+            # If no tokenizer is provided, create one.
+            # This happens ONLY for the training set.
+            print("No tokenizer provided. Building new one from selfies list...")
+            self.tokenizer = SelfiesTokenizer(vocabulary=sf.get_alphabet_from_selfies(selfies_list))
+        else:
+            # If a tokenizer is provided, USE IT.
+            # This will happen for the validation and full datasets.
+            self.tokenizer = tokenizer
 
-        # Lightweight step: store only integer sequences.
         self.encoded_sequences = self.tokenizer.encode(selfies_list, include_stop_token=True)
 
     def __len__(self):
@@ -74,10 +81,10 @@ class SelfiesDataset(Dataset):
         return self.encoded_sequences[idx]
 
     @staticmethod
-    def from_txt(file_path: str, auto_convert: bool = True) -> "SelfiesDataset":
+    def from_txt(file_path: str, auto_convert: bool = True, **kwargs) -> "SelfiesDataset":
         smiles_or_selfies_list = load_smiles_or_selfies(file_path)
         selfies_list = to_selfies(smiles_or_selfies_list) if auto_convert else smiles_or_selfies_list
-        return SelfiesDataset(selfies_list)
+        return SelfiesDataset(selfies_list, kwargs.get("tokenizer"))
 
 # class SelfiesDataset(Dataset):
 #     def __init__(self, selfies_list: List[str]):
@@ -128,26 +135,19 @@ class Pretrain:
 
         logger.enable(self._id)
 
-        # train_size = int(0.8 * len(self._dataset))
-        # val_size = len(self._dataset) - train_size
-        # train_dataset, val_dataset = random_split(self._dataset, [train_size, val_size])
+        train_dataset, val_dataset = self._dataset
 
-        full_dataset, train_dataset, val_dataset = self._dataset
+        save_vocab(train_dataset.tokenizer.vocabulary, train_dataset.encoded_sequences.shape[1] - 1, f"{logger.dir()}/vocab.json")
 
-        # train_dataloader = DataLoader(train_dataset, batch_size=self._batch_size, shuffle=True, num_workers=10, pin_memory=True, prefetch_factor=2)
-        # val_dataloader = DataLoader(val_dataset, batch_size=self._batch_size, shuffle=False, num_workers=10, pin_memory=True, prefetch_factor=2)
-        save_vocab(full_dataset.tokenizer.vocabulary, full_dataset.encoded_sequences.shape[1] - 1, f"{logger.dir()}/vocab.json")
-
-        collator = OneHotCollator(tokenizer=full_dataset.tokenizer)
-
+        collator = OneHotCollator(tokenizer=train_dataset.tokenizer)
         # 2. Pass the instance to the DataLoader's `collate_fn` argument.
         #    The DataLoader will now use our custom logic to form batches.
-        train_dataloader = DataLoader(train_dataset, batch_size=self._batch_size, shuffle=True, num_workers=20, pin_memory=True, prefetch_factor=10, collate_fn=collator)
-        val_dataloader = DataLoader(val_dataset, batch_size=self._batch_size, shuffle=False, num_workers=20, pin_memory=True, prefetch_factor=10, collate_fn=collator)
+        train_dataloader = DataLoader(train_dataset, batch_size=self._batch_size, shuffle=True, num_workers=8, pin_memory=True, prefetch_factor=2, collate_fn=collator)
+        val_dataloader = DataLoader(val_dataset, batch_size=self._batch_size, shuffle=False, num_workers=8, pin_memory=True, prefetch_factor=2, collate_fn=collator)
 
         self._net.model = torch.compile(self._net.model)
         self._net.model().to(self._device)
-        optimizer = torch.optim.Adam(self._net.model().parameters(), lr=self._lr)
+        optimizer = torch.optim.AdamW(self._net.model().parameters(), lr=self._lr, weight_decay=1e-3)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=self._epoch)
 
         logger.print("SELFIES Pretraining start!")
@@ -162,7 +162,7 @@ class Pretrain:
                 X, Y = X.to(self._device), Y.to(self._device)
                 mask = Y.sum(dim=-1) > 0
                 # Use autocast context manager for the forward pass
-                with autocast():
+                with autocast(device_type="cuda"):
                     dist, _ = self._net.forward(X, torch.zeros(H_shape[0], X.size(0), H_shape[1]).to(self._device))
                     logits = dist._dist.logits[mask]
                     target = Y[mask].argmax(dim=-1)
@@ -214,7 +214,7 @@ class Pretrain:
             for X, Y in tqdm(dataloader, desc="Validation"):
                 X, Y = X.to(self._device), Y.to(self._device)
                 mask = Y.sum(dim=-1) > 0
-                with autocast():
+                with autocast(device_type="cuda"):
                     dist, _ = self._net.forward(X, torch.zeros(H_shape[0], X.size(0), H_shape[1]).to(self._device))
                     logits = dist._dist.logits[mask]
                     target = Y[mask].argmax(dim=-1)

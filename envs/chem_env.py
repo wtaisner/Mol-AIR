@@ -148,7 +148,7 @@ class ChemEnv(Env):
         self._env_id = env_id
 
         self.evaluator = PropertyEvaluator(
-            known_smiles_path="data/raw/substrate/train_substrate.smi",
+            reference_smiles="data/raw/substrate/ctf_train.csv",
             molecule_type=MoleculeType.SUBSTRATE  # Mol-AIR won't work with nodes
         )
 

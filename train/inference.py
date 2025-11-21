@@ -10,7 +10,7 @@ import modules.mol_air.drl as drl
 from modules.mol_air.drl.agent import Agent
 from modules.mol_air.envs import Env
 from modules.mol_air.metric import MolMetric, canonicalize
-from modules.mol_air.util import draw_molecules, logger, to_smiles, try_create_dir
+from modules.mol_air.util import logger, to_smiles, try_create_dir
 
 
 class Inference:
