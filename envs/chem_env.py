@@ -1,3 +1,4 @@
+import logging
 import warnings
 from dataclasses import dataclass, fields
 from enum import Flag, auto
@@ -10,9 +11,9 @@ from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import GetMorganFingerprint
 from rdkit.DataStructs.cDataStructs import TanimotoSimilarity
 from rdkit.rdBase import DisableLog
-from tdc import Oracle
 
 import modules.mol_air.envs.score_func as score_f
+from modules.core.enums import MoleculeType
 from modules.generation.property_evaluator import PropertyEvaluator
 from modules.mol_air.drl.util import IncrementalMean
 from modules.mol_air.envs.count_int_reward import CountIntReward
@@ -28,7 +29,6 @@ T = TypeVar("T")
 
 @env_config(name="ChemEnv")
 class ChemEnv(Env):
-    # TODO: add more properties
 
     @dataclass(frozen=True)
     class __Config:
@@ -146,7 +146,7 @@ class ChemEnv(Env):
         self._env_id = env_id
 
         self.evaluator = PropertyEvaluator(
-            reference_smiles="data/raw/experts_merged.smi"
+            molecule_type=MoleculeType.SUBSTRATE  # Mol-AIR won't work with nodes
         )
 
         self._selfies_list = []
@@ -160,13 +160,17 @@ class ChemEnv(Env):
                                          2)
         with suppress_print():
             if self._config.gsk3b_coef > 0.0:
-                self._calc_gsk3b = Oracle(name='GSK3B')
+                # self._calc_gsk3b = Oracle(name='GSK3B')
+                self._calc_gsk3b = ...
             if self._config.jnk3_coef > 0.0:
-                self._calc_jnk3 = Oracle(name='JNK3')
+                # self._calc_jnk3 = Oracle(name='JNK3')
+                self._calc_jnk3 = ...
             if self._config.drd2_coef > 0.0:
-                self._calc_drd2 = Oracle(name='DRD2')
+                # self._calc_drd2 = Oracle(name='DRD2')
+                self._calc_drd2 = ...
             if self._config.sa_coef > 0.0:
-                self._calc_sa = Oracle(name='SA')
+                # self._calc_sa = Oracle(name='SA')
+                self._calc_sa = ...
             if self._config.custom_property_coef > 0.0:
                 self._calc_custom_property = self._calc_custom_property
             # TODO: add more properties
@@ -177,10 +181,24 @@ class ChemEnv(Env):
         self.num_actions = self._tokenizer.vocab_size
 
     def _calc_custom_property(self, smiles: str) -> float:
-        """
-        Calculate a custom property of the molecule.
-        """
-        return self.evaluator.evaluate(smiles)
+        """Calculates the custom property score, now with error handling."""
+        try:
+            # This is the line that was crashing
+            score = self.evaluator.evaluate(smiles)
+            return score
+        except RuntimeError as e:
+            # Catch the specific RDKit error
+            if "Invariant Violation" in str(e):
+                # Log the problematic SMILES for debugging, without crashing
+                logging.warning(f"RDKit conformer generation failed for SMILES: {smiles}. Returning penalty score 0.0.")
+                return 0.0  # Return a penalty score
+            else:
+                # If it's a different RuntimeError, we might still want to crash
+                raise e
+        except Exception as e:
+            # Catch any other potential errors from your evaluator
+            logging.error(f"An unexpected error occurred during property evaluation for SMILES: {smiles}. Error: {e}. Returning penalty score 0.0.")
+            return 0.0  # Return a penalty score for any other failure
 
     def reset(self) -> np.ndarray:
         self._time_step = -1
